@@ -3057,6 +3057,7 @@ class PdfWriter(PdfDocCommon):
             )
 
         srcpages: dict[tuple[int, int], PageObject] = {}
+        added_pages: list[PageObject] = []
         for page in pages:
             if isinstance(page, PageObject):
                 pg = page
@@ -3079,6 +3080,7 @@ class PdfWriter(PdfDocCommon):
                 )
                 position += 1
             srcpages[source_key].original_page = pg
+            added_pages.append(srcpages[source_key])
 
         reader._named_destinations = (
             reader.named_destinations
@@ -3122,7 +3124,8 @@ class PdfWriter(PdfDocCommon):
 
         if "/Annots" not in excluded_fields:
             parent_fields: dict[tuple[int, int], DictionaryObject] = {}
-            for pag in srcpages.values():
+            # Not srcpages: it only keeps the last copy of a page listed twice.
+            for pag in added_pages:
                 lst = self._insert_filtered_annotations(
                     annots=pag.original_page.get("/Annots", []),
                     page=pag,
@@ -3447,7 +3450,8 @@ class PdfWriter(PdfDocCommon):
                             continue
                         p = self._get_cloned_page(d[0], pages, reader)
                         if p is not None:
-                            anc = ano.clone(self, ignore_fields=("/Dest",))
+                            # A new copy: an earlier one of this link keeps its target.
+                            anc = ano.clone(self, force_duplicate=True, ignore_fields=("/Dest",))
                             anc[NameObject("/Dest")] = ArrayObject([p, *d[1:]])
                             outlist.append(self._add_object(anc))
             else:
@@ -3463,10 +3467,11 @@ class PdfWriter(PdfDocCommon):
                         continue
                     p = self._get_cloned_page(d[0], pages, reader)
                     if p is not None:
-                        anc = ano.clone(self, ignore_fields=("/D",))
-                        cast("DictionaryObject", anc["/A"])[
-                            NameObject("/D")
-                        ] = ArrayObject([p, *d[1:]])
+                        anc = ano.clone(self, force_duplicate=True, ignore_fields=("/A",))
+                        # The action may be an object of its own, which needs a new copy too.
+                        new_action = action.clone(self, force_duplicate=True, ignore_fields=("/D",))
+                        new_action[NameObject("/D")] = ArrayObject([p, *d[1:]])
+                        anc[NameObject("/A")] = new_action
                         outlist.append(self._add_object(anc))
         return outlist
 

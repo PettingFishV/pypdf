@@ -6007,3 +6007,52 @@ def test_clone_from_reader__with_indirect_trailer_size() -> None:
     reader = PdfReader(RESOURCE_ROOT / "toy.pdf")
     reader.trailer[NameObject("/Size")] = IndirectObject(1, 0, reader)
     assert _clone_and_count_pages(reader) == 1
+
+
+@pytest.mark.parametrize("use_action", [False, True])
+def test_append__each_copy_of_a_page_keeps_its_own_links(use_action):
+    """Appending the same page again must not move or drop the links of the earlier copy."""
+    source = PdfWriter()
+    first = source.add_blank_page(100, 100)
+    second = source.add_blank_page(100, 100)
+    for page, target in ((first, second), (second, first)):
+        destination = ArrayObject([target.indirect_reference, NameObject("/Fit")])
+        link = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): RectangleObject((0, 0, 10, 10)),
+        })
+        if use_action:
+            link[NameObject("/A")] = source._add_object(DictionaryObject({
+                NameObject("/S"): NameObject("/GoTo"),
+                NameObject("/D"): destination,
+            }))
+        else:
+            link[NameObject("/Dest")] = destination
+        page[NameObject("/Annots")] = ArrayObject([source._add_object(link)])
+    data = BytesIO()
+    source.write(data)
+    reader = PdfReader(data)
+
+    def link_targets(writer: PdfWriter) -> list[list[int]]:
+        output = BytesIO()
+        writer.write(output)
+        pages = PdfReader(output).pages
+        numbers = [page.indirect_reference.idnum for page in pages]
+        targets = []
+        for page in pages:
+            links = [annotation.get_object() for annotation in page.get("/Annots", [])]
+            targets.append([
+                numbers.index((link["/A"]["/D"] if use_action else link["/Dest"])[0].idnum)
+                for link in links
+            ])
+        return targets
+
+    writer = PdfWriter()
+    writer.append(reader)
+    writer.append(reader)
+    assert link_targets(writer) == [[1], [0], [3], [2]]
+
+    writer = PdfWriter()
+    writer.append(reader, pages=[0, 0, 1])
+    assert link_targets(writer) == [[2], [2], [1]]
